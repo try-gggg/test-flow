@@ -1,0 +1,74 @@
+{
+  "id": "wf_test_runner_v1",
+  "version": "1.0.0",
+  "state": {
+    "test_plan_md":    { "type": "str",  "reducer": "replace" },
+    "target_workflow": { "type": "str",  "reducer": "replace" },
+    "scenarios":       { "type": "list", "reducer": "append" },
+    "executions":      { "type": "list", "reducer": "append" },
+    "assessment":      { "type": "str",  "reducer": "replace" },
+    "report":          { "type": "str",  "reducer": "replace" },
+    "errors":          { "type": "list", "reducer": "append" }
+  },
+  "nodes": [
+    {
+      "id": "intake",
+      "type": "agent",
+      "description": "Parse the Markdown test plan. Extract exactly one test scenario (the first or primary one). Each scenario must have: id (str), description (str), inputs (dict), expected_outputs (dict). Write it as a single-item list to state.scenarios. Confirm target_workflow is set. Restrict: only one scenario is processed per run.",
+      "labels": ["test", "workflow-analysis"],
+      "inputs": {},
+      "outputs": {},
+      "dependencies": [],
+      "dispatch_config": {
+        "instruction_template": "You are a test plan parser. Given the Markdown test plan below, extract the primary (first) test scenario as a structured object with: id (str), description (str), inputs (dict), expected_outputs (dict). Write it as a single-item list to state key 'scenarios'. Only one scenario per run.\n\nTest Plan:\n{test_plan_md}\n\nTarget Workflow: {target_workflow}",
+        "expected_outputs": { "scenarios": "list containing exactly one scenario dict" }
+      }
+    },
+    {
+      "id": "run_scenario",
+      "type": "code",
+      "description": "Execute a stub invocation for the single scenario in state.scenarios. Do not call WorkflowRunner. Instead, create a simulated execution record and append it to state.executions. The stub captures: scenario_id, a generated execution_id (uuid4), a placeholder state_snapshot dict, and status set to 'stub'.",
+      "inputs": ["scenarios", "target_workflow"],
+      "outputs": ["executions"],
+      "context": "This is a stub node. Import uuid and create a simulated execution record. Do not import or call WorkflowRunner. Record format: {scenario_id: scenarios[0]['id'], execution_id: str(uuid.uuid4()), state_snapshot: {'stub': True, 'target_workflow': target_workflow, 'scenario_inputs': scenarios[0].get('inputs', {})}, status: 'stub'}. Append to executions list.",
+      "validation_checks": [
+        "executions list has exactly 1 entry after this node",
+        "entry has keys: scenario_id, execution_id, state_snapshot, status",
+        "status is 'stub'"
+      ],
+      "dependencies": ["intake"]
+    },
+    {
+      "id": "assess",
+      "type": "agent",
+      "description": "Compare the execution's state_snapshot against the scenario's expected_outputs. Produce a verdict: PASS, FAIL, PARTIAL, or STUB (if execution is a stub). Summarise any discrepancies. Write structured assessment to state.assessment.",
+      "labels": ["test", "workflow-analysis"],
+      "inputs": {},
+      "outputs": {},
+      "dependencies": ["run_scenario"],
+      "dispatch_config": {
+        "instruction_template": "You are a test assessor. Compare the execution record in {executions} against the expected_outputs in {scenarios}. For the scenario produce: verdict (PASS/FAIL/PARTIAL/STUB), actual_outputs (from state_snapshot), expected_outputs (from scenario), discrepancies. Note: if status is 'stub', verdict must be STUB. Return a structured assessment string.",
+        "expected_outputs": { "assessment": "structured assessment string" }
+      }
+    },
+    {
+      "id": "report",
+      "type": "agent",
+      "description": "Generate a complete Markdown test report covering: test plan summary, scenario result, assessment verdict, and recommendations. Write to state.report.",
+      "labels": ["test", "workflow-analysis"],
+      "inputs": {},
+      "outputs": {},
+      "dependencies": ["assess"],
+      "dispatch_config": {
+        "instruction_template": "Generate a full Markdown test report for workflow '{target_workflow}'. Include: executive summary, scenario result from {assessment}, verdict, and recommendations. Source test plan: {test_plan_md}",
+        "expected_outputs": { "report": "Markdown report string" }
+      }
+    }
+  ],
+  "edges": [
+    { "from": "intake",       "to": "run_scenario", "conditional": false },
+    { "from": "run_scenario", "to": "assess",        "conditional": false },
+    { "from": "assess",       "to": "report",        "conditional": false },
+    { "from": "report",       "to": "__end__",       "conditional": false }
+  ]
+}

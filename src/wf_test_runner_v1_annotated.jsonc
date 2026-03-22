@@ -1,0 +1,181 @@
+// wf_test_runner_v1_annotated.jsonc
+// Annotated version of the wf_test_runner_v1 workflow for documentation purposes.
+//
+// PIPELINE: intake → run_scenario → assess → report → __end__
+//
+// PARALLELISM NOTE:
+//   The current pipeline is strictly sequential. When flow-core gains support for
+//   concurrent node execution, run_scenario can be fanned out into parallel branches
+//   (one per scenario). For now, intake is explicitly restricted to emit exactly one
+//   scenario per run, making parallelism moot until the engine supports it.
+//
+// STUB NOTE:
+//   run_scenario is a stub node — it does NOT call WorkflowRunner.run(). This is
+//   intentional: stub execution lets us validate the workflow structure, state routing,
+//   and assessment/report logic independently of the live workflow runner.
+{
+  // Unique identifier for this workflow definition.
+  "id": "wf_test_runner_v1",
+
+  // SemVer version. Increment minor on new nodes; patch for fixes.
+  "version": "1.0.0",
+
+  // ── State Channels ────────────────────────────────────────────────────────
+  // Each channel declares its type and reducer strategy.
+  //   replace: last write wins (scalars, strings)
+  //   append:  new items are merged into the list (collections)
+  "state": {
+    // The raw Markdown test plan fed in as workflow input.
+    "test_plan_md":    { "type": "str",  "reducer": "replace" },
+
+    // The id of the workflow under test (e.g. "wf_my_feature_v1").
+    "target_workflow": { "type": "str",  "reducer": "replace" },
+
+    // Parsed scenario objects. Restricted to exactly one item per run.
+    "scenarios":       { "type": "list", "reducer": "append" },
+
+    // Execution records produced by run_scenario (stub or live).
+    "executions":      { "type": "list", "reducer": "append" },
+
+    // Structured assessment string written by the assess node.
+    "assessment":      { "type": "str",  "reducer": "replace" },
+
+    // Final Markdown test report written by the report node.
+    "report":          { "type": "str",  "reducer": "replace" },
+
+    // Error accumulator — any node may append error strings here.
+    "errors":          { "type": "list", "reducer": "append" }
+  },
+
+  // ── Nodes ─────────────────────────────────────────────────────────────────
+  "nodes": [
+
+    // ── Node 1: intake ───────────────────────────────────────────────────────
+    // TYPE: agent
+    // PURPOSE: Parse the Markdown test plan and extract exactly one scenario.
+    //
+    // DESIGN DECISION — Single Scenario Per Run:
+    //   intake is deliberately restricted to emit a single-item list. This keeps
+    //   run_scenario simple and deterministic, and avoids the need for concurrent
+    //   fan-out before flow-core supports it.
+    //
+    // LABELS: ["test", "workflow-analysis"]
+    //   All agent nodes in this workflow carry these labels so they can be
+    //   dispatched to agents with the matching skill set.
+    {
+      "id": "intake",
+      "type": "agent",
+      "description": "Parse the Markdown test plan. Extract exactly one test scenario (the first or primary one). Each scenario must have: id (str), description (str), inputs (dict), expected_outputs (dict). Write it as a single-item list to state.scenarios. Confirm target_workflow is set. Restrict: only one scenario is processed per run.",
+      "labels": ["test", "workflow-analysis"],
+      "inputs": {},   // reads from initial workflow state (test_plan_md, target_workflow)
+      "outputs": {},  // writes scenarios list via dispatch
+      "dependencies": [],  // entry node — no upstream dependencies
+      "dispatch_config": {
+        // {test_plan_md} and {target_workflow} are interpolated from state at dispatch time.
+        "instruction_template": "You are a test plan parser. Given the Markdown test plan below, extract the primary (first) test scenario as a structured object with: id (str), description (str), inputs (dict), expected_outputs (dict). Write it as a single-item list to state key 'scenarios'. Only one scenario per run.\n\nTest Plan:\n{test_plan_md}\n\nTarget Workflow: {target_workflow}",
+        "expected_outputs": {
+          // Validation hint for the dispatcher — ensures the agent wrote exactly one item.
+          "scenarios": "list containing exactly one scenario dict"
+        }
+      }
+    },
+
+    // ── Node 2: run_scenario ──────────────────────────────────────────────────
+    // TYPE: code
+    // PURPOSE: Simulate workflow execution via a stub record (no live runner call).
+    //
+    // DESIGN DECISION — Stub Invocation:
+    //   This node intentionally avoids calling WorkflowRunner.run(). The stub
+    //   approach serves two goals:
+    //     1. Decouples workflow structure testing from live runner availability.
+    //     2. Provides a deterministic execution record for the assess node.
+    //   When live runner integration is desired, replace the stub body with:
+    //       runner = WorkflowRunner(compiled_wf); result = runner.run(inputs)
+    //
+    // DESIGN DECISION — Future Parallelism:
+    //   When flow-core supports concurrent nodes, this node can be replaced by
+    //   a fan-out that spawns one run_scenario branch per scenario in state.scenarios.
+    //   The current single-node design is forward-compatible with that change.
+    //
+    // VALIDATION CHECKS (enforced by flow-core after node execution):
+    //   - executions list has exactly 1 entry after this node
+    //   - entry has keys: scenario_id, execution_id, state_snapshot, status
+    //   - status is 'stub'
+    {
+      "id": "run_scenario",
+      "type": "code",
+      "description": "Execute a stub invocation for the single scenario in state.scenarios. Do not call WorkflowRunner. Instead, create a simulated execution record and append it to state.executions. The stub captures: scenario_id, a generated execution_id (uuid4), a placeholder state_snapshot dict, and status set to 'stub'.",
+      "inputs": ["scenarios", "target_workflow"],  // pulled from state by the executor
+      "outputs": ["executions"],                   // appended to state after execution
+      "context": "This is a stub node. Import uuid and create a simulated execution record. Do not import or call WorkflowRunner. Record format: {scenario_id: scenarios[0]['id'], execution_id: str(uuid.uuid4()), state_snapshot: {'stub': True, 'target_workflow': target_workflow, 'scenario_inputs': scenarios[0].get('inputs', {})}, status: 'stub'}. Append to executions list.",
+      "validation_checks": [
+        "executions list has exactly 1 entry after this node",
+        "entry has keys: scenario_id, execution_id, state_snapshot, status",
+        "status is 'stub'"
+      ],
+      "dependencies": ["intake"]  // runs after intake has written state.scenarios
+    },
+
+    // ── Node 3: assess ────────────────────────────────────────────────────────
+    // TYPE: agent
+    // PURPOSE: Compare the stub execution record against expected_outputs and
+    //          produce a PASS/FAIL/PARTIAL/STUB verdict.
+    //
+    // VERDICT RULES:
+    //   STUB    — execution status is 'stub' (always applies in this workflow version)
+    //   PASS    — all expected_outputs match actual state_snapshot values
+    //   PARTIAL — some expected_outputs match
+    //   FAIL    — no expected_outputs match or execution errored
+    {
+      "id": "assess",
+      "type": "agent",
+      "description": "Compare the execution's state_snapshot against the scenario's expected_outputs. Produce a verdict: PASS, FAIL, PARTIAL, or STUB (if execution is a stub). Summarise any discrepancies. Write structured assessment to state.assessment.",
+      "labels": ["test", "workflow-analysis"],
+      "inputs": {},
+      "outputs": {},
+      "dependencies": ["run_scenario"],  // needs executions in state
+      "dispatch_config": {
+        // {executions} and {scenarios} are interpolated from state.
+        "instruction_template": "You are a test assessor. Compare the execution record in {executions} against the expected_outputs in {scenarios}. For the scenario produce: verdict (PASS/FAIL/PARTIAL/STUB), actual_outputs (from state_snapshot), expected_outputs (from scenario), discrepancies. Note: if status is 'stub', verdict must be STUB. Return a structured assessment string.",
+        "expected_outputs": {
+          "assessment": "structured assessment string"
+        }
+      }
+    },
+
+    // ── Node 4: report ────────────────────────────────────────────────────────
+    // TYPE: agent
+    // PURPOSE: Render a complete Markdown test report from the assessment and
+    //          test plan for delivery to the requester.
+    //
+    // OUTPUT: state.report — a Markdown string ready for display or storage.
+    {
+      "id": "report",
+      "type": "agent",
+      "description": "Generate a complete Markdown test report covering: test plan summary, scenario result, assessment verdict, and recommendations. Write to state.report.",
+      "labels": ["test", "workflow-analysis"],
+      "inputs": {},
+      "outputs": {},
+      "dependencies": ["assess"],  // needs state.assessment to be written
+      "dispatch_config": {
+        // {target_workflow}, {assessment}, and {test_plan_md} interpolated from state.
+        "instruction_template": "Generate a full Markdown test report for workflow '{target_workflow}'. Include: executive summary, scenario result from {assessment}, verdict, and recommendations. Source test plan: {test_plan_md}",
+        "expected_outputs": {
+          "report": "Markdown report string"
+        }
+      }
+    }
+
+  ], // end nodes
+
+  // ── Edges ─────────────────────────────────────────────────────────────────
+  // Defines the execution order. All edges are unconditional in v1.
+  // conditional: false means the edge is always traversed.
+  "edges": [
+    { "from": "intake",       "to": "run_scenario", "conditional": false },
+    { "from": "run_scenario", "to": "assess",        "conditional": false },
+    { "from": "assess",       "to": "report",        "conditional": false },
+    // __end__ is the sentinel terminal node in flow-core.
+    { "from": "report",       "to": "__end__",       "conditional": false }
+  ]
+}
