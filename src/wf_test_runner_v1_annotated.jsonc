@@ -32,7 +32,7 @@
     "target_workflow": { "type": "str",  "reducer": "replace" },
 
     // Parsed scenario objects. Restricted to exactly one item per run.
-    "scenarios":       { "type": "list", "reducer": "append" },
+    "scenarios":       { "type": "list", "reducer": "replace" }  // replace: intake sets this once; downstream nodes only read it,
 
     // Execution records produced by run_scenario (stub or live).
     "executions":      { "type": "list", "reducer": "append" },

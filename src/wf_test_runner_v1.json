@@ -4,7 +4,7 @@
   "state": {
     "test_plan_md":    { "type": "str",  "reducer": "replace" },
     "target_workflow": { "type": "str",  "reducer": "replace" },
-    "scenarios":       { "type": "list", "reducer": "append" },
+    "scenarios":       { "type": "list", "reducer": "replace" },
     "executions":      { "type": "list", "reducer": "append" },
     "assessment":      { "type": "str",  "reducer": "replace" },
     "report":          { "type": "str",  "reducer": "replace" },
